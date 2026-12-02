@@ -331,7 +331,7 @@ func ensureMountIsLoop(rootPartition string, rootPartitionType PartitionType) er
 	return nil
 }
 
-func injectScript(scriptName string, finalPath string, run bool, args ...string) error {
+func injectScript(ctx context.Context, scriptName string, finalPath string, run bool, args ...string) error {
 	slog.Debug("Injecting script", slog.String("script", scriptName), slog.String("location", finalPath))
 	script, err := embeddedScripts.ReadFile(filepath.Join("scripts/", scriptName))
 	if err != nil {
@@ -351,7 +351,7 @@ func injectScript(scriptName string, finalPath string, run bool, args ...string)
 		slog.Debug("Running script", slog.String("script", scriptName), slog.Any("args", cmdArgs))
 
 		logFile, _ := strings.CutSuffix(scriptName, ".sh")
-		cmd := exec.CommandContext(context.TODO(), "/bin/sh", cmdArgs...)
+		cmd := exec.CommandContext(ctx, "/bin/sh", cmdArgs...)
 		f, err := os.Create(filepath.Join("/tmp", logDir, logFile+".log"))
 		if err != nil {
 			return err

@@ -18,13 +18,14 @@ import (
 	"time"
 
 	"github.com/Microsoft/go-winio/pkg/guid"
-	"github.com/flosch/pongo2/v6"
 	"github.com/lxc/distrobuilder/v3/shared"
 	"github.com/lxc/distrobuilder/v3/windows"
 	"github.com/lxc/incus/v7/shared/api"
 	"github.com/lxc/incus/v7/shared/osinfo"
 	"github.com/lxc/incus/v7/shared/subprocess"
+	"github.com/lxc/incus/v7/shared/units"
 	"github.com/lxc/incus/v7/shared/util"
+	"golang.org/x/sys/unix"
 
 	"github.com/FuturFusion/migration-manager/internal/logger"
 	internalUtil "github.com/FuturFusion/migration-manager/internal/util"
@@ -48,7 +49,7 @@ const (
 )
 
 func init() {
-	_ = pongo2.RegisterFilter("toHex", toHex)
+	_ = windows.RegisterTemplateFilters()
 }
 
 func isWindowsMainFilesystem(child internalUtil.LSBLKFields, code string) bool {
@@ -176,6 +177,9 @@ func WindowsOpenBitLockerPartition(partition string, encryptionKey string) error
 // WindowsInjectDrivers prepares the imported Windows disks with drivers and agent settings.
 func WindowsInjectDrivers(ctx context.Context, distroVersion string, osArchitecture, isoFile string, agent *migrationAPI.IncusAgentConfig, dryRun bool) error {
 	slog.Info("Preparing to inject Windows drivers into VM")
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+
 	// Clear any existing logs from a previousr run.
 	err := os.RemoveAll(filepath.Join("/tmp", logDir))
 	if err != nil {
@@ -260,10 +264,10 @@ func WindowsInjectDrivers(ctx context.Context, distroVersion string, osArchitect
 	}
 
 	c := internalUtil.UnixHTTPClient("/dev/incus/sock")
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
+	reqCtx, reqCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer reqCancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://unix.socket/1.0/config/user.migration.hwaddrs", nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://unix.socket/1.0/config/user.migration.hwaddrs", nil)
 	if err != nil {
 		return err
 	}
@@ -380,25 +384,25 @@ func WindowsInjectDrivers(ctx context.Context, distroVersion string, osArchitect
 		}
 
 		// Disable VM tools.
-		err = injectScript("hivex-disable-vm-tools.sh", filepath.Join("/tmp", "hivex-disable-vm-tools.sh"), true)
+		err = injectScript(ctx, "hivex-disable-vm-tools.sh", filepath.Join("/tmp", "hivex-disable-vm-tools.sh"), true)
 		if err != nil {
 			return err
 		}
 
 		// Run CPU hotplug workarounds.
-		err = injectScript("hivex-cpu-hotplug-compat.sh", filepath.Join("/tmp", "hivex-cpu-hotplug-compat.sh"), true)
+		err = injectScript(ctx, "hivex-cpu-hotplug-compat.sh", filepath.Join("/tmp", "hivex-cpu-hotplug-compat.sh"), true)
 		if err != nil {
 			return err
 		}
 
 		// Add the first-boot script.
-		err = injectScript("first-boot.ps1", filepath.Join(windowsMainMountPath, "migration-manager-first-boot.ps1"), false)
+		err = injectScript(ctx, "first-boot.ps1", filepath.Join(windowsMainMountPath, "migration-manager-first-boot.ps1"), false)
 		if err != nil {
 			return err
 		}
 
 		// Inject the service for the first-boot script.
-		err = injectScript("hivex-first-boot.sh", filepath.Join("/tmp", "hivex-first-boot.sh"), true)
+		err = injectScript(ctx, "hivex-first-boot.sh", filepath.Join("/tmp", "hivex-first-boot.sh"), true)
 		if err != nil {
 			return err
 		}
@@ -415,7 +419,7 @@ func WindowsInjectDrivers(ctx context.Context, distroVersion string, osArchitect
 			}
 
 			// Add the first-boot script for disk reassignment.
-			err = injectScript("virtio-assign-diskcfg.ps1", filepath.Join(windowsMainMountPath, "migration-manager-virtio-assign-diskcfg.ps1"), false)
+			err = injectScript(ctx, "virtio-assign-diskcfg.ps1", filepath.Join(windowsMainMountPath, "migration-manager-virtio-assign-diskcfg.ps1"), false)
 			if err != nil {
 				return err
 			}
@@ -423,12 +427,12 @@ func WindowsInjectDrivers(ctx context.Context, distroVersion string, osArchitect
 
 		// Re-assign network configs to the new NIC if we have MACs.
 		if len(hwAddrs) > 0 && internalUtil.SupportsNetworkAssignment(versionCode) {
-			err = injectScript("virtio-assign-netcfg.ps1", filepath.Join(windowsMainMountPath, "migration-manager-virtio-assign-netcfg.ps1"), false)
+			err = injectScript(ctx, "virtio-assign-netcfg.ps1", filepath.Join(windowsMainMountPath, "migration-manager-virtio-assign-netcfg.ps1"), false)
 			if err != nil {
 				return err
 			}
 
-			err = injectScript("hivex-assign-netcfg.sh", filepath.Join("/tmp", "hivex-assign-netcfg.sh"), true, hwAddrs...)
+			err = injectScript(ctx, "hivex-assign-netcfg.sh", filepath.Join("/tmp", "hivex-assign-netcfg.sh"), true, hwAddrs...)
 			if err != nil {
 				return err
 			}
@@ -455,7 +459,13 @@ func injectDriversHelper(ctx context.Context, windowsVersion string, windowsArch
 		return err
 	}
 
-	repackUtil := windows.NewRepackUtil(cacheDir, ctx, logger.SlogBackedLogrus())
+	logrus := logger.SlogBackedLogrus()
+
+	repackUtil := windows.NewRepackUtil(cacheDir, ctx, logrus)
+
+	logrusWriter := logrus.Writer()
+	defer func() { _ = logrusWriter.Close() }()
+	repackUtil.SetOutput(logrusWriter, logrusWriter)
 
 	var reWim string
 	var reWimInfo windows.WimInfo
@@ -491,6 +501,11 @@ func injectDriversHelper(ctx context.Context, windowsVersion string, windowsArch
 
 	// Inject drivers into the RE wim image.
 	if recoveryExists {
+		err = checkRecoverySpace(&repackUtil, reWim, reWimInfo)
+		if err != nil {
+			return err
+		}
+
 		err = repackUtil.InjectDriversIntoWim(reWim, reWimInfo, driversMountPath)
 		if err != nil {
 			return fmt.Errorf("Failed to modify wim %q: %w", reWim, err)
@@ -501,6 +516,31 @@ func injectDriversHelper(ctx context.Context, windowsVersion string, windowsArch
 	err = repackUtil.InjectDrivers(windowsMainMountPath, driversMountPath)
 	if err != nil {
 		return fmt.Errorf("Failed to inject drivers: %w", err)
+	}
+
+	return nil
+}
+
+// checkRecoverySpace returns an error if the recovery partition can't hold the drivers injected into the RE wim image.
+func checkRecoverySpace(repackUtil *windows.RepackUtil, reWim string, reWimInfo windows.WimInfo) error {
+	needed, err := repackUtil.EstimateWimInjectionSize(reWim, reWimInfo, driversMountPath, 0)
+	if err != nil {
+		return fmt.Errorf("Failed to estimate space needed to modify wim %q: %w", reWim, err)
+	}
+
+	var stat unix.Statfs_t
+	err = unix.Statfs(windowsRecoveryMountPath, &stat)
+	if err != nil {
+		return fmt.Errorf("Failed to get recovery partition usage: %w", err)
+	}
+
+	capacity := int64(stat.Blocks) * stat.Bsize
+	used := int64(stat.Blocks-stat.Bfree) * stat.Bsize
+
+	slog.Info("Estimating required WIM size", slog.String("needed", units.GetByteSizeStringIEC(needed, 1)), slog.String("free", units.GetByteSizeStringIEC(capacity-used, 1)), slog.String("total", units.GetByteSizeStringIEC(capacity, 1)))
+
+	if used+needed > capacity {
+		return fmt.Errorf("Unable to inject drivers into recovery partition: %s needed, %s free", units.GetByteSizeStringIEC(needed, 1), units.GetByteSizeStringIEC(capacity-used, 1))
 	}
 
 	return nil
@@ -560,26 +600,4 @@ func GetWindowsMounts(rootPath string) (string, error) {
 	}
 
 	return b.String(), nil
-}
-
-// toHex is a pongo2 filter which converts the provided value to a hex value understood by the Windows registry.
-func toHex(in *pongo2.Value, param *pongo2.Value) (out *pongo2.Value, err *pongo2.Error) {
-	dst := make([]byte, hex.EncodedLen(len(in.String())))
-	hex.Encode(dst, []byte(in.String()))
-
-	var builder strings.Builder
-
-	for i := 0; i < len(dst); i += 2 {
-		_, err := builder.Write(dst[i : i+2])
-		if err != nil {
-			return &pongo2.Value{}, &pongo2.Error{Sender: "filter:toHex", OrigError: err}
-		}
-
-		_, err = builder.WriteString(",00,")
-		if err != nil {
-			return &pongo2.Value{}, &pongo2.Error{Sender: "filter:toHex", OrigError: err}
-		}
-	}
-
-	return pongo2.AsValue(strings.TrimSuffix(builder.String(), ",")), nil
 }
