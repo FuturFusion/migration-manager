@@ -162,7 +162,7 @@ done
 echo >> "${software_changes}"
 
 folders="$(hivexregedit --export --prefix 'HKLM\SOFTWARE' "${hive_dir}/SOFTWARE" "Microsoft\Windows\CurrentVersion\Installer\Folders" --unsafe-printable-strings 2>/dev/null \
-  | grep -i -e 'vmware\ tools' -e 'common files\\\\vmware\\\\drivers' -e 'vmware vgauth' | sed -e 's/=hex.*/=-/')"
+  | grep -i -e 'vmware\ tools' -e 'common files\\\\vmware\\\\drivers' -e 'vmware vgauth' | sed -E 's/^("[^"]*")=(hex|str).*$/\1=-/')"
 
 if [ -n "${folders}" ]; then
 echo "Removing installer folders"
@@ -180,7 +180,7 @@ if [ -n "${installer_id}" ]; then
   cat << EOF >> "${software_changes}"
 [Microsoft\Windows\CurrentVersion\Installer\Folders]
 $(hivexregedit --export --prefix 'HKLM\SOFTWARE' "${hive_dir}/SOFTWARE" "Microsoft\Windows\CurrentVersion\Installer\Folders" --unsafe-printable-strings 2>/dev/null \
-  | grep -i -e "installer\\\\\\\\${installer_id}" | sed -e 's/=hex.*/=-/')
+  | grep -i -e "installer\\\\\\\\${installer_id}" | sed -E 's/^("[^"]*")=(hex|str).*$/\1=-/')
 
 EOF
 else
