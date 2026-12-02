@@ -18,13 +18,14 @@ import (
 	"time"
 
 	"github.com/Microsoft/go-winio/pkg/guid"
-	"github.com/flosch/pongo2/v6"
 	"github.com/lxc/distrobuilder/v3/shared"
 	"github.com/lxc/distrobuilder/v3/windows"
 	"github.com/lxc/incus/v7/shared/api"
 	"github.com/lxc/incus/v7/shared/osinfo"
 	"github.com/lxc/incus/v7/shared/subprocess"
+	"github.com/lxc/incus/v7/shared/units"
 	"github.com/lxc/incus/v7/shared/util"
+	"golang.org/x/sys/unix"
 
 	"github.com/FuturFusion/migration-manager/internal/logger"
 	internalUtil "github.com/FuturFusion/migration-manager/internal/util"
@@ -48,7 +49,7 @@ const (
 )
 
 func init() {
-	_ = pongo2.RegisterFilter("toHex", toHex)
+	_ = windows.RegisterTemplateFilters()
 }
 
 func isWindowsMainFilesystem(child internalUtil.LSBLKFields, code string) bool {
@@ -455,7 +456,13 @@ func injectDriversHelper(ctx context.Context, windowsVersion string, windowsArch
 		return err
 	}
 
-	repackUtil := windows.NewRepackUtil(cacheDir, ctx, logger.SlogBackedLogrus())
+	logrus := logger.SlogBackedLogrus()
+
+	repackUtil := windows.NewRepackUtil(cacheDir, ctx, logrus)
+
+	logrusWriter := logrus.Writer()
+	defer func() { _ = logrusWriter.Close() }()
+	repackUtil.SetOutput(logrusWriter, logrusWriter)
 
 	var reWim string
 	var reWimInfo windows.WimInfo
@@ -491,6 +498,11 @@ func injectDriversHelper(ctx context.Context, windowsVersion string, windowsArch
 
 	// Inject drivers into the RE wim image.
 	if recoveryExists {
+		err = checkRecoverySpace(&repackUtil, reWim, reWimInfo)
+		if err != nil {
+			return err
+		}
+
 		err = repackUtil.InjectDriversIntoWim(reWim, reWimInfo, driversMountPath)
 		if err != nil {
 			return fmt.Errorf("Failed to modify wim %q: %w", reWim, err)
@@ -501,6 +513,31 @@ func injectDriversHelper(ctx context.Context, windowsVersion string, windowsArch
 	err = repackUtil.InjectDrivers(windowsMainMountPath, driversMountPath)
 	if err != nil {
 		return fmt.Errorf("Failed to inject drivers: %w", err)
+	}
+
+	return nil
+}
+
+// checkRecoverySpace returns an error if the recovery partition can't hold the drivers injected into the RE wim image.
+func checkRecoverySpace(repackUtil *windows.RepackUtil, reWim string, reWimInfo windows.WimInfo) error {
+	needed, err := repackUtil.EstimateWimInjectionSize(reWim, reWimInfo, driversMountPath, 0)
+	if err != nil {
+		return fmt.Errorf("Failed to estimate space needed to modify wim %q: %w", reWim, err)
+	}
+
+	var stat unix.Statfs_t
+	err = unix.Statfs(windowsRecoveryMountPath, &stat)
+	if err != nil {
+		return fmt.Errorf("Failed to get recovery partition usage: %w", err)
+	}
+
+	capacity := int64(stat.Blocks) * stat.Bsize
+	used := int64(stat.Blocks-stat.Bfree) * stat.Bsize
+
+	slog.Info("Estimating required WIM size", slog.String("needed", units.GetByteSizeStringIEC(needed, 1)), slog.String("free", units.GetByteSizeStringIEC(capacity-used, 1)), slog.String("total", units.GetByteSizeStringIEC(capacity, 1)))
+
+	if used+needed > capacity {
+		return fmt.Errorf("Unable to inject drivers into recovery partition: %s needed, %s free", units.GetByteSizeStringIEC(needed, 1), units.GetByteSizeStringIEC(capacity-used, 1))
 	}
 
 	return nil
@@ -560,26 +597,4 @@ func GetWindowsMounts(rootPath string) (string, error) {
 	}
 
 	return b.String(), nil
-}
-
-// toHex is a pongo2 filter which converts the provided value to a hex value understood by the Windows registry.
-func toHex(in *pongo2.Value, param *pongo2.Value) (out *pongo2.Value, err *pongo2.Error) {
-	dst := make([]byte, hex.EncodedLen(len(in.String())))
-	hex.Encode(dst, []byte(in.String()))
-
-	var builder strings.Builder
-
-	for i := 0; i < len(dst); i += 2 {
-		_, err := builder.Write(dst[i : i+2])
-		if err != nil {
-			return &pongo2.Value{}, &pongo2.Error{Sender: "filter:toHex", OrigError: err}
-		}
-
-		_, err = builder.WriteString(",00,")
-		if err != nil {
-			return &pongo2.Value{}, &pongo2.Error{Sender: "filter:toHex", OrigError: err}
-		}
-	}
-
-	return pongo2.AsValue(strings.TrimSuffix(builder.String(), ",")), nil
 }
