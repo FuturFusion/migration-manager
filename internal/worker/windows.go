@@ -177,6 +177,9 @@ func WindowsOpenBitLockerPartition(partition string, encryptionKey string) error
 // WindowsInjectDrivers prepares the imported Windows disks with drivers and agent settings.
 func WindowsInjectDrivers(ctx context.Context, distroVersion string, osArchitecture, isoFile string, agent *migrationAPI.IncusAgentConfig, dryRun bool) error {
 	slog.Info("Preparing to inject Windows drivers into VM")
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+
 	// Clear any existing logs from a previousr run.
 	err := os.RemoveAll(filepath.Join("/tmp", logDir))
 	if err != nil {
@@ -261,10 +264,10 @@ func WindowsInjectDrivers(ctx context.Context, distroVersion string, osArchitect
 	}
 
 	c := internalUtil.UnixHTTPClient("/dev/incus/sock")
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
+	reqCtx, reqCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer reqCancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://unix.socket/1.0/config/user.migration.hwaddrs", nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://unix.socket/1.0/config/user.migration.hwaddrs", nil)
 	if err != nil {
 		return err
 	}
@@ -381,25 +384,25 @@ func WindowsInjectDrivers(ctx context.Context, distroVersion string, osArchitect
 		}
 
 		// Disable VM tools.
-		err = injectScript("hivex-disable-vm-tools.sh", filepath.Join("/tmp", "hivex-disable-vm-tools.sh"), true)
+		err = injectScript(ctx, "hivex-disable-vm-tools.sh", filepath.Join("/tmp", "hivex-disable-vm-tools.sh"), true)
 		if err != nil {
 			return err
 		}
 
 		// Run CPU hotplug workarounds.
-		err = injectScript("hivex-cpu-hotplug-compat.sh", filepath.Join("/tmp", "hivex-cpu-hotplug-compat.sh"), true)
+		err = injectScript(ctx, "hivex-cpu-hotplug-compat.sh", filepath.Join("/tmp", "hivex-cpu-hotplug-compat.sh"), true)
 		if err != nil {
 			return err
 		}
 
 		// Add the first-boot script.
-		err = injectScript("first-boot.ps1", filepath.Join(windowsMainMountPath, "migration-manager-first-boot.ps1"), false)
+		err = injectScript(ctx, "first-boot.ps1", filepath.Join(windowsMainMountPath, "migration-manager-first-boot.ps1"), false)
 		if err != nil {
 			return err
 		}
 
 		// Inject the service for the first-boot script.
-		err = injectScript("hivex-first-boot.sh", filepath.Join("/tmp", "hivex-first-boot.sh"), true)
+		err = injectScript(ctx, "hivex-first-boot.sh", filepath.Join("/tmp", "hivex-first-boot.sh"), true)
 		if err != nil {
 			return err
 		}
@@ -416,7 +419,7 @@ func WindowsInjectDrivers(ctx context.Context, distroVersion string, osArchitect
 			}
 
 			// Add the first-boot script for disk reassignment.
-			err = injectScript("virtio-assign-diskcfg.ps1", filepath.Join(windowsMainMountPath, "migration-manager-virtio-assign-diskcfg.ps1"), false)
+			err = injectScript(ctx, "virtio-assign-diskcfg.ps1", filepath.Join(windowsMainMountPath, "migration-manager-virtio-assign-diskcfg.ps1"), false)
 			if err != nil {
 				return err
 			}
@@ -424,12 +427,12 @@ func WindowsInjectDrivers(ctx context.Context, distroVersion string, osArchitect
 
 		// Re-assign network configs to the new NIC if we have MACs.
 		if len(hwAddrs) > 0 && internalUtil.SupportsNetworkAssignment(versionCode) {
-			err = injectScript("virtio-assign-netcfg.ps1", filepath.Join(windowsMainMountPath, "migration-manager-virtio-assign-netcfg.ps1"), false)
+			err = injectScript(ctx, "virtio-assign-netcfg.ps1", filepath.Join(windowsMainMountPath, "migration-manager-virtio-assign-netcfg.ps1"), false)
 			if err != nil {
 				return err
 			}
 
-			err = injectScript("hivex-assign-netcfg.sh", filepath.Join("/tmp", "hivex-assign-netcfg.sh"), true, hwAddrs...)
+			err = injectScript(ctx, "hivex-assign-netcfg.sh", filepath.Join("/tmp", "hivex-assign-netcfg.sh"), true, hwAddrs...)
 			if err != nil {
 				return err
 			}
