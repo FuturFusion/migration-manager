@@ -280,8 +280,10 @@ $(hivexregedit --export --prefix 'HKLM\SYSTEM' "${hive_dir}/SYSTEM" 'ControlSet0
 EOF
 
 echo "Removing driver packages"
+system_driver_pkgs="$(hivexregedit --export --prefix 'HKLM\SYSTEM' "${hive_dir}/SYSTEM" 'DriverDatabase\DriverPackages'  --unsafe-printable-strings 2>/dev/null | awk '/^\[/ {s=$0} ; /"OemPath"=str\(1\):".*\\Program Files\\Common Files\\VMware\\Drivers\\.*"/ { print s }')"
+system_driver_tags="$(printf "%s" "${system_driver_pkgs}" | cut -d"\\" -f5 | sed -e 's/\]$//')"
 cat << EOF >> "${system_changes}"
-$(hivexregedit --export --prefix 'HKLM\SYSTEM' "${hive_dir}/SYSTEM" 'DriverDatabase\DriverPackages'  --unsafe-printable-strings 2>/dev/null | awk '/^\[/ {s=$0} ; /"OemPath"=str\(1\):".*\\Program Files\\Common Files\\VMware\\Drivers\\.*"/ { print s }' | sed -e 's/^\[/[-/')
+$(printf "%s" "${system_driver_pkgs}" | sed -e 's/^\[/[-/')
 
 EOF
 
@@ -305,6 +307,7 @@ fi
 
 ## DRIVERS ##
 
+driver_tags=""
 if test -e "${hive_dir}/DRIVERS" ; then
   echo "Removing driver records"
   driver_pkgs="$(hivexregedit --export --prefix 'HKLM\DRIVERS' "${hive_dir}/DRIVERS" 'DriverDatabase\DriverPackages'  --unsafe-printable-strings \
@@ -334,21 +337,19 @@ driver_files="$(find "${mount_dir}/Program Files/Common Files/VMware/Drivers" -t
 if [ -n "${driver_files}" ]; then
   echo "Removing driver files"
   find "${mount_dir}/Windows/System32/drivers" -type f | while IFS= read -r line ; do
-    if echo "${driver_files}" | grep -q "$(basename "${line}")" ; then
+    if echo "${driver_files}" | grep -qixF "$(basename "${line}")" ; then
       rm -rf "${line}"
-    fi
-  done
-
-  echo "Removing driver inf files"
-  find "${mount_dir}/Windows/System32/DriverStore/FileRepository" -type f 2>/dev/null | while IFS= read -r line ; do
-    dir_prefix="$(basename "$(dirname "${line}")" | sed -e 's/\.inf_.*/.inf/')"
-    if echo "${driver_files}" | grep -q "$(echo "${dir_prefix}" | sed -e 's/\.inf_.*/.inf/')" ; then
-      rm -rf "$(dirname "${line}")"
     fi
   done
 else
 echo "SKIP - no driver files found"
 fi
+
+# Only remove driver store packages that the registry attributes to the VMware Tools installer.
+echo "Removing driver inf files"
+for tag in ${system_driver_tags} ${driver_tags} ; do
+  rm -rf "${mount_dir}/Windows/System32/DriverStore/FileRepository/${tag}" "${mount_dir}/Windows/System32/DriverStore/FileRepository/${tag}.ini"
+done
 
 echo "Removing remnant directories"
 rm -rf "${mount_dir}/Program Files/VMware/VMware Tools"
