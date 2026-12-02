@@ -47,9 +47,13 @@ cat << EOF >> "${software_changes}"
 
 EOF
 
-# If there's no keys under [VMware, Inc.] then delete the whole entry.
-top_level_keys="$(hivexregedit --export --prefix 'HKLM\SOFTWARE' "${hive_dir}/SOFTWARE" "VMware, Inc." > /dev/null 2>&1 || true)"
-if ! printf "%s" "${top_level_keys}" | grep -q "=" ; then
+# If there's no other keys under [VMware, Inc.] then delete the whole entry.
+top_level_values="$(hivexregedit --export --prefix 'HKLM\SOFTWARE' "${hive_dir}/SOFTWARE" "VMware, Inc." --max-depth 1 2>/dev/null | grep "=" || true)"
+unknown_keys="$(hivexregedit --export --prefix 'HKLM\SOFTWARE' "${hive_dir}/SOFTWARE" "VMware, Inc." --max-depth 2 2>/dev/null \
+  | grep '^\[' | grep -v '^\[HKLM\\SOFTWARE\\VMware, Inc\.\]$' \
+  | grep -v -i -e '\\VMware Tools\]$' -e '\\CbLauncher\]$' -e '\\VMware VGAuth\]$' -e '\\VMware Drivers\]$' || true)"
+
+if [ -z "${top_level_values}" ] && [ -z "${unknown_keys}" ]; then
   cat << EOF >> "${software_changes}"
 [-VMware, Inc.]
 
