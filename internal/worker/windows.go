@@ -85,7 +85,7 @@ func DetermineWindowsPartitions(code string) (mainParent string, base string, re
 			if child.PartLabel == "Basic data partition" && child.PartTypeName == "Microsoft basic data" && isWindowsMainFilesystem(child, code) {
 				base = child.Name
 				mainParent = child.PKName
-			} else if child.PartTypeName == "Windows recovery environment" {
+			} else if child.PartTypeName == "Windows recovery environment" || child.PartTypeName == "Hidden NTFS WinRE" {
 				recovery = child.Name
 				recoveryParent = child.PKName
 			}
