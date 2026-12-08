@@ -1064,7 +1064,7 @@ func (d *Daemon) finalSourceAndTargetChecks(ctx context.Context, migrationState 
 		}
 
 		srcInsts = append(srcInsts, insts...)
-		srcNetworks = append(srcNetworks, networks...)
+		srcNetworks = append(srcNetworks, migration.FilterUsedNetworks(networks, srcInsts)...)
 	}
 
 	type conflictState struct {
