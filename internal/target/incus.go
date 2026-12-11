@@ -282,6 +282,10 @@ func (t *InternalIncusTarget) SetPostMigrationVMConfig(ctx context.Context, i mi
 				return err
 			}
 
+			if network != nil && network.Config["vlan.ingress"] != "" {
+				apiDef.Devices[nicDeviceName]["security.mac_filtering"] = "true"
+			}
+
 			// If the nictype is physical, allow either managed type: physical or unmanaged nictype: physical.
 			if network != nil && network.Type == string(api.INCUSNICTYPE_PHYSICAL) && netCfg.NICType == api.INCUSNICTYPE_PHYSICAL {
 				apiDef.Devices[nicDeviceName]["network"] = netCfg.Network
