@@ -580,6 +580,15 @@ func (t *InternalIncusTarget) CreateVMDefinition(instanceDef migration.Instance,
 		if targetNetwork.NICType == api.INCUSNICTYPE_MANAGED {
 			ret.Devices["eth0"]["network"] = targetNetwork.Network
 		} else {
+			network, _, err := t.incusClient.GetNetwork(targetNetwork.Network)
+			if err != nil && !incusAPI.StatusErrorCheck(err, http.StatusNotFound) {
+				return incusAPI.InstancesPost{}, fmt.Errorf("Failed to check target network details for %q: %w", targetNetwork.Network, err)
+			}
+
+			if network != nil && network.Config["vlan.ingress"] != "" {
+				ret.Devices["eth0"]["security.mac_filtering"] = "true"
+			}
+
 			ret.Devices["eth0"]["nictype"] = string(targetNetwork.NICType)
 			ret.Devices["eth0"]["parent"] = targetNetwork.Network
 			if targetNetwork.VlanID != "" {
